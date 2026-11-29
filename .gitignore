@@ -1,0 +1,16 @@
+# 환경 변수 및 키/비밀번호 파일
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*secret*
+*credentials*
+secrets.json
+credentials.json
+
+# OS 및 에디터 임시 파일
+.DS_Store
+Thumbs.db
