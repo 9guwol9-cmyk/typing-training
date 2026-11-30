@@ -31,6 +31,7 @@
   .ok { color: #16884C; } .bad { color: #D63B1F; }
   .big { margin: 0; font-size: 64px; color: #1E88EC; }
   ol { margin: 0; padding-left: 26px; } li { padding: 3px 0; } li span { float: right; color: #4A6480; }
+  .credit { margin: 20px 0 0; font-size: 13px; color: #7A93AD; text-align: center; }
   .hide { display: none; }
   @media (max-width: 480px) { .card { padding: 42px 20px 20px; } .word { font-size: 46px; } }
 </style>
@@ -71,6 +72,8 @@
     <h2>🏆 순위표</h2>
     <ol id="rank"></ol>
   </section>
+
+  <p class="credit" id="credit">만월초 선생님이 만들었어요</p>
 </main>
 
 <script type="module">
@@ -138,6 +141,7 @@ renderPacks();
 function show(id) {
   ['start', 'play', 'result'].forEach(s => $(s).classList.toggle('hide', s !== id));
   $('board').classList.toggle('hide', id === 'play');
+  $('credit').classList.toggle('hide', id !== 'start');
 }
 
 function startGame() {
