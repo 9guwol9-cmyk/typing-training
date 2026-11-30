@@ -10,6 +10,8 @@
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px; background: #CFE8FF; color: #123B63; font: 17px/1.5 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; word-break: keep-all; }
   .card { position: relative; width: min(560px, 100%); background: #fff; border-radius: 28px; padding: 46px 28px 24px; box-shadow: 0 8px 0 #9CC8F0; }
   .badge { position: absolute; top: 14px; right: 16px; font-size: 12px; background: #FFF3C4; color: #7A5600; padding: 3px 10px; border-radius: 999px; }
+  .badge.ok { background: #E8F5E9; color: #166534; }
+  .badge.err { background: #FDECEA; color: #B42318; }
   .kicker { margin: 0; font-weight: 700; color: #1E88EC; }
   h1, .word, .big { font-family: 'Jua', 'Malgun Gothic', sans-serif; font-weight: 400; }
   h1 { margin: 2px 0 6px; font-size: clamp(26px, 6.6vw, 36px); }
@@ -35,7 +37,7 @@
 </head>
 <body>
 <main class="card">
-  <span class="badge">백엔드 없음 · 이 컴퓨터에만 기록</span>
+  <span class="badge" id="badge">Firebase 연결 중...</span>
 
   <!-- 1. 시작 화면 -->
   <section id="start">
@@ -71,7 +73,26 @@
   </section>
 </main>
 
-<script>
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
+import {
+  getFirestore, collection, addDoc, query, orderBy, limit, getDocs, onSnapshot, serverTimestamp
+} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+
+// ===== 0. Firebase 설정 =====
+const firebaseConfig = {
+  apiKey: "AIzaSyANqvGNPyEltz-ZbH2K60bjrmb6bHdfJgw",
+  authDomain: "mmam-ma.firebaseapp.com",
+  projectId: "mmam-ma",
+  storageBucket: "mmam-ma.firebasestorage.app",
+  messagingSenderId: "534973906065",
+  appId: "1:534973906065:web:8adc2e13e6ae3ec41b9330"
+};
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const scoresRef = collection(db, 'scores');
+const topQuery = query(scoresRef, orderBy('score', 'desc'), limit(10));
+
 // ===== 1. 설정: 낱말 묶음과 한 판에 칠 낱말 수 =====
 const PACKS = {
   과일: ['사과', '바나나', '딸기', '수박', '포도', '복숭아', '귤', '참외', '배', '감',
@@ -159,16 +180,26 @@ $('typed').addEventListener('input', () => { if ($('typed').value.endsWith(' ') 
 
 async function finish() {
   clearInterval(tick);
-  const sec = (performance.now() - t0) / 1000;
-  const speed = Math.round(okStrokes / sec * 60);     // 타수: 1분에 몇 타
-  const acc = Math.round(correct / ROUND * 100);     // 정확도: 맞힌 낱말 비율
-  const score = Math.round(speed * acc / 100);       // 점수: 빠르고 정확할수록 높게
-  const rec = { name: $('name').value.trim(), score, speed, acc, sec: +sec.toFixed(1), at: new Date().toISOString() };
+  const sec = Math.max(0.1, (performance.now() - t0) / 1000);
+  const speed = Math.min(3000, Math.round(okStrokes / sec * 60));     // 타수: 1분에 몇 타
+  const acc = Math.round(correct / ROUND * 100);                      // 정확도: 맞힌 낱말 비율
+  const score = Math.min(3000, Math.round(speed * acc / 100));        // 점수: 빠르고 정확할수록 높게
+  const rec = {
+    name: $('name').value.trim().slice(0, 12),
+    score,
+    speed,
+    acc,
+    sec: Math.max(0.1, Math.min(3600, +sec.toFixed(1)))
+  };
   $('score').textContent = score + '점';
   $('detail').textContent = `타수 ${speed}타/분 · 정확도 ${acc}% (${correct}/${ROUND}) · ${rec.sec}초`;
   show('result');
-  await saveScore(rec);
-  drawRank();
+  const saved = await saveScore(rec);
+  if (saved) {
+    await drawRank();
+  } else {
+    $('detail').textContent += ' · ⚠️ 순위표 저장 실패';
+  }
 }
 
 $('go').onclick = startGame;
@@ -176,27 +207,69 @@ $('name').addEventListener('keyup', e => { if (e.key === 'Enter' && !e.isComposi
 $('again').onclick = startGame;
 $('home').onclick = () => { show('start'); drawRank(); };
 
-// ===== 4. 백엔드 자리 =====
-// 지금은 점수를 이 브라우저(localStorage)에만 저장합니다. 다른 브라우저·컴퓨터와는 공유되지 않습니다.
-// 파이어베이스나 슈퍼베이스에 붙일 때는 아래 두 함수만 바꾸면 됩니다.
-const KEY = 'typing_scores';
-async function loadScores() {
-  try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; }
-}
-async function saveScore(rec) {
-  const all = await loadScores();
-  all.push(rec);
-  localStorage.setItem(KEY, JSON.stringify(all));
+// ===== 4. 백엔드 자리 (Firebase Cloud Firestore) =====
+function setBadge(text, state) {
+  const b = $('badge');
+  b.textContent = text;
+  b.className = state ? `badge ${state}` : 'badge';
 }
 
-// ===== 5. 순위표: 점수 높은 순으로 10명 =====
-async function drawRank() {
-  const top = (await loadScores()).sort((a, b) => b.score - a.score).slice(0, 10);
+async function loadScores() {
+  const snap = await getDocs(topQuery);
+  return snap.docs.map(d => d.data());
+}
+
+async function saveScore(rec) {
+  if (!rec.name) return false;
+  try {
+    await addDoc(scoresRef, {
+      name: rec.name,
+      score: rec.score,
+      speed: rec.speed,
+      acc: rec.acc,
+      sec: rec.sec,
+      at: serverTimestamp()
+    });
+    return true;
+  } catch (e) {
+    console.error('점수 저장 오류:', e);
+    setBadge('저장 실패 · 규칙 확인 필요', 'err');
+    return false;
+  }
+}
+
+// ===== 5. 순위표: 점수 높은 순으로 10명 (실시간 반영) =====
+function renderRank(top) {
   $('rank').innerHTML = top.length
     ? top.map(r => `<li>${esc(r.name)} <span>${r.score}점 · ${r.speed}타 · ${r.acc}%</span></li>`).join('')
     : '<li>아직 기록이 없어요</li>';
 }
-drawRank();
+
+async function drawRank() {
+  try {
+    const top = await loadScores();
+    renderRank(top);
+    setBadge('Firebase 실시간 순위표', 'ok');
+  } catch (e) {
+    console.error('순위표 불러오기 오류:', e);
+    setBadge('Firebase 연결 필요', 'err');
+    $('rank').innerHTML = '<li>순위표를 불러오지 못했어요 (콘솔 설정·규칙을 확인하세요)</li>';
+  }
+}
+
+$('rank').innerHTML = '<li>순위표를 불러오는 중...</li>';
+onSnapshot(
+  topQuery,
+  snap => {
+    renderRank(snap.docs.map(d => d.data()));
+    setBadge('Firebase 실시간 순위표', 'ok');
+  },
+  err => {
+    console.error('실시간 순위표 오류:', err);
+    setBadge('Firebase 연결 필요', 'err');
+    $('rank').innerHTML = '<li>순위표를 불러오지 못했어요 (콘솔 설정·규칙을 확인하세요)</li>';
+  }
+);
 </script>
 </body>
 </html>
